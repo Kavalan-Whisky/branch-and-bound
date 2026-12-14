@@ -1,0 +1,208 @@
+<!DOCTYPE html>
+<html lang="zh-Hant"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>分支定界 MILP Branch and Bound</title>
+<style>
+*{box-sizing:border-box}body{margin:0;font-family:system-ui,-apple-system,"PingFang TC","Microsoft JhengHei",sans-serif;background:#0f1420;color:#e8ecf4}
+header{padding:20px 16px 8px;max-width:1100px;margin:auto}h1{margin:0;font-size:clamp(22px,5vw,34px)}h1 span{color:#ffb454}
+.sub{color:#9fb0c9;line-height:1.6}.wrap{max-width:1100px;margin:auto;padding:12px 16px 30px;display:grid;gap:14px}
+.card{background:#182034;border:1px solid #2a3757;border-radius:14px;padding:16px}
+.grid{display:grid;grid-template-columns:1fr;gap:14px}@media(min-width:860px){.grid{grid-template-columns:1.1fr .9fr}}
+label{display:block;font-size:13px;color:#9fb0c9;margin:10px 0 4px}select,input{width:100%;padding:10px;border-radius:9px;border:1px solid #35466b;background:#0f1626;color:#fff;font-size:15px}
+.btns{display:flex;flex-wrap:wrap;gap:8px;margin-top:14px}button{flex:1;min-width:96px;padding:11px;border:0;border-radius:10px;background:#ffb454;color:#221503;font-weight:700;cursor:pointer;font-size:15px}
+button.alt{background:#2a3a5f;color:#dbe7ff}button:active{transform:scale(.98)}
+canvas{width:100%;height:auto;background:#0b101d;border-radius:10px;display:block}
+.stats{display:grid;grid-template-columns:repeat(2,1fr);gap:8px}@media(min-width:600px){.stats{grid-template-columns:repeat(4,1fr)}}
+.stat{background:#0f1626;border-radius:10px;padding:10px}.stat b{display:block;font-size:20px;color:#ffd08a}.stat span{font-size:12px;color:#9fb0c9}
+#log{max-height:220px;overflow:auto;font-size:13px;line-height:1.7;color:#c6d4ee;white-space:pre-wrap}
+.node{display:inline-block;margin:3px;padding:6px 9px;border-radius:8px;font-size:12px;background:#26365a;border:1px solid #3c548a}
+.node.open{background:#5a4315;border-color:#ffb454}.node.integral{background:#14532d;border-color:#4ade80}.node.pruned{background:#3a2430;border-color:#8a4a5f;color:#c9a}.node.branched{background:#26365a}
+.legend{font-size:12px;color:#9fb0c9;line-height:1.8}code{color:#ffd08a}footer{max-width:1100px;margin:auto;padding:0 16px 28px;color:#7d8dab;font-size:12px;line-height:1.7}
+</style></head><body>
+<header><h1>🌳 分支定界 <span>Branch and Bound</span></h1>
+<p class="sub">混合整數規劃（MILP）的 LP 鬆弛、分支樹搜尋與界剪枝全程動畫。節點的 LP 最佳值是該子樹的上界；若上界 ≤ 目前最佳整數解（下界），整棵子樹可安全剪掉——這是界傳播正確性的核心。</p></header>
+<div class="wrap">
+<div class="card"><div class="stats">
+<div class="stat"><b id="sInc">—</b><span>最佳整數解（下界 LB）</span></div>
+<div class="stat"><b id="sBound">—</b><span>全域上界 UB（開放節點最大 LP 界）</span></div>
+<div class="stat"><b id="sGap">—</b><span>最佳化間隙 gap</span></div>
+<div class="stat"><b id="sNodes">0</b><span>已處理 / 已建立節點</span></div>
+</div></div>
+<div class="grid">
+<div class="card"><h3>可行域與 LP 鬆弛（教學模型）</h3>
+<canvas id="cv" width="640" height="520"></canvas>
+<p class="legend">藍色多邊形＝LP 鬆弛可行域；灰點＝整數格點；◆ 橘＝目前節點 LP 最佳解（可為分數）；● 綠＝最佳整數解 incumbent。分支會加入 <code>x≤⌊x*⌋</code> 或 <code>x≥⌈x*⌉</code> 的界，逐步切掉分數解。</p></div>
+<div class="card"><h3>控制</h3>
+<label>問題範例（2 變數整數規劃，max cᵀx）</label><select id="prob"></select>
+<p class="legend" id="probDesc"></p>
+<label>節點選擇策略</label><select id="strat">
+<option value="best">Best-bound（最佳界優先）</option>
+<option value="dfs">Depth-first（深度優先）</option>
+<option value="bfs">Breadth-first（廣度優先）</option></select>
+<label>動畫速度（ms/步）</label><input id="speed" type="range" min="60" max="1200" step="60" value="450">
+<div class="btns"><button id="step">▶ 單步</button><button id="play" class="alt">⏩ 自動播放</button><button id="runall" class="alt">⏭ 跑到完</button><button id="reset" class="alt">↺ 重置</button></div>
+<h3>搜尋紀錄</h3><div id="log"></div></div>
+</div>
+<div class="card"><h3>分支樹節點</h3><div id="tree"></div>
+<p class="legend">🟧 開放中　🟩 整數解（更新 incumbent）　🟦 已分支　🟪 已剪枝（界剪枝或不可行）。標籤格式：#編號 界值 [x 範圍, y 範圍]。</p></div>
+<div class="card"><h3>原理速記</h3><p class="legend" style="font-size:14px">
+1. <b>LP 鬆弛</b>：拿掉整數限制後用頂點枚舉精確求解（2 變數時最佳解必在多邊形頂點）。<br>
+2. <b>分支</b>：若 LP 解某變數為分數 f，子節點分別加 ≤⌊f⌋ 與 ≥⌈f⌉，不漏掉任何整數解、卻排除目前分數解。<br>
+3. <b>界剪枝</b>：子節點 LP 界 ≤ incumbent 值時，該子樹不可能更好，安全剪除。<br>
+4. <b>策略差異</b>：Best-bound 通常節點數最少但記憶體大；DFS 很快找到好 incumbent 幫助剪枝；BFS 介於其間。切換策略比較節點數！</p></div>
+</div>
+<footer>免責聲明：本網站為非營利教育用途之教學模型／示意工具，問題為範例資料，演算法結果僅供學習參考，不構成任何商業、投資或工程決策建議。LP 鬆弛以 2 變數頂點枚舉精確求解；大型 MILP 需專業求解器。</footer>
+<script>
+"use strict";
+var PROBLEMS=[
+{id:"classic",name:"經典：max 5x+8y",c:[5,8],A:[[1,1],[5,9]],b:[6,45],desc:"max 5x+8y，s.t. x+y≤6、5x+9y≤45，x,y∈ℤ≥0。LP 最佳解為分數，需分支。"},
+{id:"factory",name:"工廠排產：max 7x+10y",c:[7,10],A:[[2,3],[4,5],[1,0],[0,1]],b:[19,31,7,6],desc:"max 7x+10y，s.t. 2x+3y≤19、4x+5y≤31、x≤7、y≤6，x,y∈ℤ≥0（範例）。"},
+{id:"knap2",name:"背包式：max 11x+7y",c:[11,7],A:[[6,4],[1,2]],b:[25,9],desc:"max 11x+7y，s.t. 6x+4y≤25、x+2y≤9，x,y∈ℤ≥0（範例）。"},
+{id:"easy",name:"整數頂點：max 4x+3y",c:[4,3],A:[[1,1],[2,1]],b:[6,8],desc:"max 4x+3y，s.t. x+y≤6、2x+y≤8。LP 最佳頂點 (2,4) 恰為整數，根節點即結束。"}
+];
+var EPS=1e-9;
+function solveLP(prob,bounds){
+ // constraints a·x<=rhs : problem rows + box bounds; vertex enumeration (exact for 2 vars)
+ var cons=[];
+ for(var i=0;i<prob.A.length;i++)cons.push([prob.A[i][0],prob.A[i][1],prob.b[i]]);
+ cons.push([1,0,bounds.xMax],[-1,0,-bounds.xMin],[0,1,bounds.yMax],[0,-1,-bounds.yMin]);
+ var best=null;
+ function consider(x,y){
+   for(var k=0;k<cons.length;k++){if(cons[k][0]*x+cons[k][1]*y>cons[k][2]+1e-7)return;}
+   var v=prob.c[0]*x+prob.c[1]*y;
+   if(!best||v>best.value+EPS)best={x:x,y:y,value:v};
+ }
+ for(var i2=0;i2<cons.length;i2++)for(var j=i2+1;j<cons.length;j++){
+   var a1=cons[i2][0],b1=cons[i2][1],r1=cons[i2][2],a2=cons[j][0],b2=cons[j][1],r2=cons[j][2];
+   var det=a1*b2-a2*b1; if(Math.abs(det)<EPS)continue;
+   consider((r1*b2-r2*b1)/det,(a1*r2-a2*r1)/det);
+ }
+ return best; // null = infeasible
+}
+function isIntegral(v){return Math.abs(v-Math.round(v))<1e-6;}
+function createSolver(prob,strategy){
+ var nextId=0;
+ var solver={prob:prob,strategy:strategy||"best",nodes:[],open:[],incumbent:null,processed:0,done:false,log:[]};
+ function makeNode(bounds,parent,desc){
+   var lp=solveLP(prob,bounds);
+   var node={id:nextId++,bounds:bounds,parent:parent,desc:desc||"根節點",lp:lp,
+     bound:lp?lp.value:-Infinity,status:lp?"open":"pruned-infeasible",depth:parent==null?0:solver.nodes[parent].depth+1};
+   solver.nodes.push(node);
+   if(lp)solver.open.push(node);
+   return node;
+ }
+ makeNode({xMin:0,xMax:1e6,yMin:0,yMax:1e6},null,"根節點（LP 鬆弛）");
+ solver.current=null;
+ solver.globalBound=function(){
+   if(!solver.open.length)return solver.incumbent?solver.incumbent.value:-Infinity;
+   return Math.max.apply(null,solver.open.map(function(n){return n.bound;}));
+ };
+ solver.pick=function(){
+   if(!solver.open.length)return null;
+   var idx=0,i;
+   if(solver.strategy==="dfs"){for(i=1;i<solver.open.length;i++)if(solver.open[i].depth>=solver.open[idx].depth)idx=i;}
+   else if(solver.strategy==="bfs"){for(i=1;i<solver.open.length;i++)if(solver.open[i].depth<solver.open[idx].depth)idx=i;}
+   else{for(i=1;i<solver.open.length;i++)if(solver.open[i].bound>solver.open[idx].bound)idx=i;}
+   return solver.open.splice(idx,1)[0];
+ };
+ solver.step=function(){
+   if(solver.done)return null;
+   var node=solver.pick();
+   if(!node){solver.done=true;solver.log.push("✔ 搜尋結束：所有節點已處理，最佳解已證明最佳。");return null;}
+   solver.current=node;solver.processed++;
+   var lb=solver.incumbent?solver.incumbent.value:-Infinity;
+   if(node.bound<=lb+1e-7){node.status="pruned-bound";
+     solver.log.push("#"+node.id+" 界剪枝：LP 界 "+fmt(node.bound)+" ≤ incumbent "+fmt(lb));
+     return node;}
+   var lp=node.lp;
+   if(isIntegral(lp.x)&&isIntegral(lp.y)){
+     node.status="integral";
+     var sol={x:Math.round(lp.x),y:Math.round(lp.y),value:lp.value};
+     if(!solver.incumbent||sol.value>solver.incumbent.value)solver.incumbent=sol;
+     solver.log.push("#"+node.id+" 整數解 ("+sol.x+","+sol.y+") 值 "+fmt(sol.value)+" → 更新 incumbent");
+     return node;
+   }
+   // branch on most fractional variable
+   var fx=Math.abs(lp.x-Math.round(lp.x)),fy=Math.abs(lp.y-Math.round(lp.y));
+   var varName=fx>=fy?"x":"y", f=varName==="x"?lp.x:lp.y;
+   node.status="branched";
+   var lo=JSON.parse(JSON.stringify(node.bounds)),hi=JSON.parse(JSON.stringify(node.bounds));
+   if(varName==="x"){lo.xMax=Math.min(lo.xMax,Math.floor(f));hi.xMin=Math.max(hi.xMin,Math.ceil(f));}
+   else{lo.yMax=Math.min(lo.yMax,Math.floor(f));hi.yMin=Math.max(hi.yMin,Math.ceil(f));}
+   var a=makeNode(lo,node.id,varName+"≤"+Math.floor(f));
+   var bnode=makeNode(hi,node.id,varName+"≥"+Math.ceil(f));
+   solver.log.push("#"+node.id+" LP 解 ("+fmt(lp.x)+","+fmt(lp.y)+") 界 "+fmt(node.bound)+"，對 "+varName+"="+fmt(f)+" 分支 → #"+a.id+" ("+a.desc+")、#"+bnode.id+" ("+bnode.desc+")"+(a.lp?"":"（#"+a.id+" 不可行）")+(bnode.lp?"":"（#"+bnode.id+" 不可行）"));
+   return node;
+ };
+ solver.runAll=function(limit){var n=0;while(!solver.done&&n<(limit||10000)){solver.step();n++;}return solver;};
+ return solver;
+}
+function fmt(v){return (Math.round(v*1000)/1000).toString();}
+// ---- UI ----
+var $=function(id){return document.getElementById(id);};
+var solver=null,timer=null;
+PROBLEMS.forEach(function(p){var o=document.createElement("option");o.value=p.id;o.textContent=p.name;$("prob").appendChild(o);});
+function currentProb(){return PROBLEMS.filter(function(p){return p.id===$("prob").value;})[0]||PROBLEMS[0];}
+function reset(){stop();solver=createSolver(currentProb(),$("strat").value);$("probDesc").textContent=currentProb().desc;render();}
+function stop(){if(timer){clearInterval(timer);timer=null;$("play").textContent="⏩ 自動播放";}}
+function rangeText(n){var b=n.bounds;
+ function r(lo,hi){return "["+lo+"…"+(hi>=1e6?"∞":hi)+"]";}
+ return r(b.xMin,b.xMax)+","+r(b.yMin,b.yMax);}
+function render(){
+ var lb=solver.incumbent?solver.incumbent.value:null,ub=solver.globalBound();
+ $("sInc").textContent=lb==null?"—":fmt(lb)+(solver.incumbent?" ("+solver.incumbent.x+","+solver.incumbent.y+")":"");
+ $("sBound").textContent=isFinite(ub)?fmt(ub):"—";
+ $("sGap").textContent=(lb!=null&&isFinite(ub))?fmt(Math.max(0,ub-lb)):"—";
+ $("sNodes").textContent=solver.processed+" / "+solver.nodes.length;
+ $("log").textContent=solver.log.join("\n");$("log").scrollTop=1e9;
+ $("tree").innerHTML=solver.nodes.map(function(n){
+   var cls=n.status.indexOf("pruned")===0?"pruned":n.status;
+   return '<span class="node '+cls+'" title="'+n.desc+'">#'+n.id+" 界 "+(n.lp?fmt(n.bound):"不可行")+" "+rangeText(n)+" "+n.desc+"</span>";
+ }).join("");
+ draw();
+}
+function draw(){
+ var cv=$("cv"),ctx=null;try{ctx=cv.getContext("2d");}catch(e){}
+ if(!ctx)return;
+ var prob=solver.prob,W=cv.width,H=cv.height,pad=44;
+ var maxX=8,maxY=8;
+ solver.nodes.forEach(function(n){if(n.lp){maxX=Math.max(maxX,Math.ceil(n.lp.x)+1);maxY=Math.max(maxY,Math.ceil(n.lp.y)+1);}});
+ if(solver.incumbent){maxX=Math.max(maxX,solver.incumbent.x+1);maxY=Math.max(maxY,solver.incumbent.y+1);}
+ var sx=function(x){return pad+x/maxX*(W-pad-16);},sy=function(y){return H-pad-y/maxY*(H-pad-16);};
+ ctx.clearRect(0,0,W,H);ctx.strokeStyle="#33456e";ctx.fillStyle="#8fa5c9";ctx.font="12px system-ui";
+ for(var gx=0;gx<=maxX;gx++){ctx.beginPath();ctx.moveTo(sx(gx),sy(0));ctx.lineTo(sx(gx),sy(maxY));ctx.stroke();ctx.fillText(gx,sx(gx)-3,H-pad+16);}
+ for(var gy=0;gy<=maxY;gy++){ctx.beginPath();ctx.moveTo(sx(0),sy(gy));ctx.lineTo(sx(maxX),sy(gy));ctx.stroke();ctx.fillText(gy,pad-20,sy(gy)+4);}
+ // feasible polygon of current node (or root): clip box by constraints (Sutherland–Hodgman)
+ var bounds=solver.current?solver.current.bounds:{xMin:0,xMax:1e6,yMin:0,yMax:1e6};
+ var poly=[[0,0],[maxX,0],[maxX,maxY],[0,maxY]];
+ var cons=prob.A.map(function(row,i){return[row[0],row[1],prob.b[i]];});
+ cons.push([1,0,Math.min(bounds.xMax,maxX)],[-1,0,-bounds.xMin],[0,1,Math.min(bounds.yMax,maxY)],[0,-1,-bounds.yMin]);
+ cons.forEach(function(cn){
+   var out=[];
+   for(var i=0;i<poly.length;i++){var cur=poly[i],prv=poly[(i+poly.length-1)%poly.length];
+     var dc=cn[0]*cur[0]+cn[1]*cur[1]-cn[2],dp=cn[0]*prv[0]+cn[1]*prv[1]-cn[2];
+     if(dc<=1e-9){if(dp>1e-9){var t=dp/(dp-dc);out.push([prv[0]+t*(cur[0]-prv[0]),prv[1]+t*(cur[1]-prv[1])]);}out.push(cur);}
+     else if(dp<=1e-9){var t2=dp/(dp-dc);out.push([prv[0]+t2*(cur[0]-prv[0]),prv[1]+t2*(cur[1]-prv[1])]);}}
+   poly=out;});
+ if(poly.length){ctx.beginPath();poly.forEach(function(p,i){i?ctx.lineTo(sx(p[0]),sy(p[1])):ctx.moveTo(sx(p[0]),sy(p[1]));});ctx.closePath();
+   ctx.fillStyle="rgba(80,140,255,.28)";ctx.fill();ctx.strokeStyle="#6ea8ff";ctx.stroke();}
+ ctx.fillStyle="#aab8d4";
+ for(var ix=0;ix<=maxX;ix++)for(var iy=0;iy<=maxY;iy++){ctx.beginPath();ctx.arc(sx(ix),sy(iy),2.2,0,7);ctx.fill();}
+ if(solver.current&&solver.current.lp){var lp=solver.current.lp;ctx.fillStyle="#ffb454";
+   ctx.save();ctx.translate(sx(lp.x),sy(lp.y));ctx.rotate(Math.PI/4);ctx.fillRect(-7,-7,14,14);ctx.restore();
+   ctx.fillStyle="#ffd08a";ctx.font="bold 13px system-ui";ctx.fillText("LP ("+fmt(lp.x)+","+fmt(lp.y)+")",sx(lp.x)+12,sy(lp.y)-10);}
+ if(solver.incumbent){ctx.fillStyle="#4ade80";ctx.beginPath();ctx.arc(sx(solver.incumbent.x),sy(solver.incumbent.y),8,0,7);ctx.fill();
+   ctx.fillStyle="#bbf7d0";ctx.font="bold 13px system-ui";ctx.fillText("最佳 ("+solver.incumbent.x+","+solver.incumbent.y+")",sx(solver.incumbent.x)+12,sy(solver.incumbent.y)+16);}
+}
+$("step").onclick=function(){solver.step();render();};
+$("runall").onclick=function(){stop();solver.runAll();render();};
+$("reset").onclick=reset;$("prob").onchange=reset;$("strat").onchange=reset;
+$("play").onclick=function(){
+ if(timer){stop();return;}
+ $("play").textContent="⏸ 暫停";
+ timer=setInterval(function(){solver.step();render();if(solver.done)stop();},+$("speed").value);
+};
+reset();
+window.__app={PROBLEMS:PROBLEMS,solveLP:solveLP,createSolver:createSolver,isIntegral:isIntegral,
+ getSolver:function(){return solver;},reset:reset};
+</script></body></html>
